@@ -1,0 +1,227 @@
+"""
+Файл: signal_7.npy
+Формат: numpy float64, N = 100 000 отсчётов, dt = 0.1 мс
+"""
+
+import numpy as np
+import matplotlib.pyplot as plt
+from numpy.fft import rfft, irfft, rfftfreq
+
+plt.rcParams['font.family'] = 'DejaVu Sans'
+plt.rcParams['axes.grid']   = True
+plt.rcParams['grid.alpha']  = 0.3
+
+# 1. ПАРАМЕТРЫ ДИСКРЕТИЗАЦИИ
+dt    = 1e-4
+N     = 100_000
+T     = N * dt
+fs    = 1.0 / dt
+f_nyq = fs / 2
+df    = fs / N
+
+print("=" * 60)
+print("Параметры дискретизации")
+print("=" * 60)
+print(f"  dt   = {dt*1e3:g} мс")
+print(f"  N    = {N}")
+print(f"  T    = {T:g} с")
+print(f"  fs   = {fs:g} Гц")
+print(f"  f_N  = {f_nyq:g} Гц")
+print(f"  df   = {df:g} Гц")
+
+# 2. ЧТЕНИЕ ФАЙЛА
+FILENAME = "/mnt/user-data/uploads/signal_7.npy"
+signal_noisy = np.load(FILENAME)
+assert signal_noisy.shape == (N,), f"Прочитано {signal_noisy.shape}, ожидалось ({N},)"
+
+t = np.arange(N) * dt
+
+print()
+print("=" * 60)
+print("Файл прочитан")
+print("=" * 60)
+print(f"  СКО входного сигнала         = {np.std(signal_noisy):.4f}")
+print(f"  Размах                       = [{signal_noisy.min():.2f}; {signal_noisy.max():.2f}]")
+
+# 3. БПФ
+X     = rfft(signal_noisy)
+freqs = rfftfreq(N, d=dt)
+A     = 2 * np.abs(X) / N
+A[0] /= 2
+
+# 4. ПОИСК ГАРМОНИК
+noise_level = np.median(A)
+threshold   = 5.0 * noise_level
+mask        = A > threshold
+idx         = np.where(mask)[0]
+
+# Объединение соседних бинов в кластеры
+peaks = []
+if len(idx):
+    groups = np.split(idx, np.where(np.diff(idx) > 1)[0] + 1)
+    for g in groups:
+        k_max  = g[np.argmax(A[g])]
+        true_A = np.sqrt(np.sum(A[g]**2))
+        peaks.append((freqs[k_max], true_A, A[k_max], g))
+
+print()
+print("=" * 60)
+print("Поиск полезных гармоник")
+print("=" * 60)
+print(f"  Уровень шума (медиана |A|)   = {noise_level:.4f}")
+print(f"  Порог отсечения (×5)         = {threshold:.4f}")
+print(f"  Найдено пиков                = {len(peaks)}")
+print()
+print(f"  {'№':>3} | {'f, Гц':>10} | {'A':>8} | {'T = 1/f':>12}")
+print("  " + "-" * 50)
+for n, (f, A_val, _, _) in enumerate(peaks, 1):
+    print(f"  {n:>3} | {f:>10.2f} | {A_val:>8.4f} | {1/f*1e3:>10.3f} мс")
+
+# 5. ОБРАТНОЕ БПФ
+X_filtered   = np.where(mask, X, 0.0 + 0.0j)
+signal_clean = irfft(X_filtered, n=N)
+residual     = signal_noisy - signal_clean
+
+snr_out  = np.std(signal_clean) / np.std(residual) if np.std(residual) > 0 else float('inf')
+snr_in   = np.std(signal_clean) / np.std(signal_noisy)  # для сравнения
+
+# Теоретическое СКО шума после фильтрации
+n_pos     = len(idx)                         # число оставленных частотных бинов
+sigma_in  = np.std(signal_noisy)             # ≈ √(2·E_noise / N)
+# Доля сохранённой мощности шума: 2*n_pos/N (×2 — учёт зеркальной симметрии)
+sigma_th  = sigma_in * np.sqrt(2*n_pos / N)
+
+print()
+print("=" * 60)
+print("Качество фильтрации")
+print("=" * 60)
+print(f"  СКО исходного сигнала        = {np.std(signal_noisy):.4f}")
+print(f"  СКО восстановленного         = {np.std(signal_clean):.4f}")
+print(f"  СКО остатка (~ шум)          = {np.std(residual):.4f}")
+print(f"  Теоретическое σ_шум_остат    = {sigma_th:.4f}")
+print(f"  Отношение С/Ш после фильтра  ≈ {snr_out:.2f}")
+print(f"  Выигрыш по шуму              ≈ {sigma_in/np.std(signal_clean-signal_clean.mean()):.2f}x... ")
+print(f"  (входной шум / теор. остаток) = {sigma_in/sigma_th:.1f}x")
+
+# 6. ГРАФИКИ
+
+# Рис. 1 — Зашумлённый сигнал
+fig1, (ax1a, ax1b) = plt.subplots(2, 1, figsize=(12, 6))
+
+n_show_long = 5000        # 0.5 с
+ax1a.plot(t[:n_show_long]*1e3, signal_noisy[:n_show_long],
+          lw=0.4, color='#1f4e79')
+ax1a.set_xlabel('t, мс'); ax1a.set_ylabel('u(t)')
+ax1a.set_title('Рис. 1а. Зашумлённый сигнал, окно 0…500 мс')
+
+n_show_short = 200        # 20 мс
+ax1b.plot(t[:n_show_short]*1e3, signal_noisy[:n_show_short],
+          lw=0.8, color='#1f4e79', marker='.', markersize=2)
+ax1b.set_xlabel('t, мс'); ax1b.set_ylabel('u(t)')
+ax1b.set_title('Рис. 1б. Зашумлённый сигнал — крупный план, 0…20 мс')
+
+fig1.tight_layout()
+fig1.savefig('var7_fig1_noisy.png', dpi=130)
+
+# Рис. 2 — Амплитудный спектр
+fig2, (ax2a, ax2b) = plt.subplots(2, 1, figsize=(12, 7))
+
+ax2a.plot(freqs, A, lw=0.5, color='#1f4e79')
+ax2a.axhline(threshold, color='red',  ls='--', lw=1, label=f'Порог = {threshold:.3f}')
+ax2a.axhline(noise_level, color='green', ls=':', lw=1, label=f'Уровень шума = {noise_level:.3f}')
+for f, A_val, _, _ in peaks:
+    ax2a.axvline(f, color='orange', alpha=0.4, lw=0.8)
+ax2a.set_xlabel('f, Гц'); ax2a.set_ylabel('|A(f)|')
+ax2a.set_title('Рис. 2а. Полный амплитудный спектр (0 … f_N = 5000 Гц)')
+ax2a.set_xlim(0, f_nyq)
+ax2a.legend(loc='upper right')
+
+# зум до самой высокой полезной частоты + 20 %
+f_zoom = max(p[0] for p in peaks) * 1.5
+ax2b.plot(freqs, A, lw=0.6, color='#1f4e79')
+ax2b.axhline(threshold, color='red',  ls='--', lw=1, label='Порог')
+ax2b.axhline(noise_level, color='green', ls=':', lw=1, label='Уровень шума')
+peak_freqs = [p[0] for p in peaks]
+peak_amps  = [p[1] for p in peaks]
+markerline, stemlines, _ = ax2b.stem(peak_freqs, peak_amps,
+                                     linefmt='C1-', markerfmt='C1o', basefmt=' ',
+                                     label='Полезные гармоники')
+plt.setp(markerline, markersize=7)
+for f, A_val, _, _ in peaks:
+    ax2b.annotate(f'{f:.1f} Гц\nA = {A_val:.2f}',
+                  xy=(f, A_val), xytext=(7, 7),
+                  textcoords='offset points', fontsize=9)
+ax2b.set_xlabel('f, Гц'); ax2b.set_ylabel('|A(f)|')
+ax2b.set_title(f'Рис. 2б. Низкочастотная часть (0 … {f_zoom:.0f} Гц)')
+ax2b.set_xlim(0, f_zoom)
+ax2b.set_ylim(0, max(peak_amps) * 1.15)
+ax2b.legend(loc='upper right')
+
+fig2.tight_layout()
+fig2.savefig('var7_fig2_spectrum.png', dpi=130)
+
+# Рис. 3 — Восстановленный сигнал
+fig3, (ax3a, ax3b) = plt.subplots(2, 1, figsize=(12, 6))
+
+ax3a.plot(t[:n_show_long]*1e3, signal_clean[:n_show_long],
+          lw=1.0, color='#c0392b')
+ax3a.set_xlabel('t, мс'); ax3a.set_ylabel('u_signal(t)')
+ax3a.set_title('Рис. 3а. Восстановленный полезный сигнал, окно 0…500 мс')
+
+ax3b.plot(t[:n_show_short]*1e3, signal_clean[:n_show_short],
+          lw=1.2, color='#c0392b', marker='.', markersize=2)
+ax3b.set_xlabel('t, мс'); ax3b.set_ylabel('u_signal(t)')
+ax3b.set_title('Рис. 3б. Восстановленный сигнал — крупный план, 0…20 мс')
+
+fig3.tight_layout()
+fig3.savefig('var7_fig3_clean.png', dpi=130)
+
+# Рис. 4 — Совмещение
+fig4, (ax4a, ax4b) = plt.subplots(2, 1, figsize=(12, 7))
+
+# длинное окно
+ax4a.plot(t[:n_show_long]*1e3, signal_noisy[:n_show_long],
+          lw=0.4, color='gray', alpha=0.6, label='Зашумлённый')
+ax4a.plot(t[:n_show_long]*1e3, signal_clean[:n_show_long],
+          lw=1.2, color='#c0392b', label='Восстановленный')
+ax4a.set_xlabel('t, мс'); ax4a.set_ylabel('u(t)')
+ax4a.set_title('Рис. 4а. Совмещение, 0…500 мс')
+ax4a.legend(loc='upper right')
+
+# короткое окно
+ax4b.plot(t[:n_show_short]*1e3, signal_noisy[:n_show_short],
+          lw=0.8, color='gray', alpha=0.6, marker='.', markersize=2,
+          label='Зашумлённый')
+ax4b.plot(t[:n_show_short]*1e3, signal_clean[:n_show_short],
+          lw=1.5, color='#c0392b', label='Восстановленный')
+ax4b.set_xlabel('t, мс'); ax4b.set_ylabel('u(t)')
+ax4b.set_title('Рис. 4б. Совмещение, крупный план, 0…20 мс')
+ax4b.legend(loc='upper right')
+
+fig4.tight_layout()
+fig4.savefig('var7_fig4_comparison.png', dpi=130)
+
+# Рис. 5 — Шум
+fig5, (ax5a, ax5b) = plt.subplots(1, 2, figsize=(12, 4.5))
+ax5a.plot(t[:n_show_long]*1e3, residual[:n_show_long],
+          lw=0.4, color='#7f8c8d')
+ax5a.set_xlabel('t, мс'); ax5a.set_ylabel('шум(t)')
+ax5a.set_title('Рис. 5а. Остаток (выделенный шум)')
+
+sigma = np.std(residual)
+ax5b.hist(residual, bins=100, color='#7f8c8d', edgecolor='black',
+          alpha=0.85, density=True)
+xx = np.linspace(residual.min(), residual.max(), 300)
+ax5b.plot(xx, 1/(sigma*np.sqrt(2*np.pi))*np.exp(-xx**2/(2*sigma**2)),
+          color='red', lw=2, label=f'N(0, {sigma:.2f})')
+ax5b.set_xlabel('значение'); ax5b.set_ylabel('плотность')
+ax5b.set_title('Рис. 5б. Распределение остатка')
+ax5b.legend()
+
+fig5.tight_layout()
+fig5.savefig('var7_fig5_residual.png', dpi=130)
+
+print()
+print("Все графики сохранены: var7_fig1...var7_fig5_*.png")
+
+plt.close('all')
